@@ -36,9 +36,9 @@ impl CompleteClaimData {
         format!(
             "0x{}\n0x{}\n{}\n{}",
             &self.identifier,
-            &self.owner.to_string(),
-            &self.timestampS.to_string(),
-            &self.epoch.to_string()
+            &self.owner,
+            &self.timestampS,
+            &self.epoch
         )
     }
 }
@@ -51,46 +51,58 @@ pub struct SignedClaim {
 }
 
 impl SignedClaim {
-    pub fn recover_signers_of_signed_claim(self) -> Vec<String> {
-        // Create empty array
+    /// Recovers the Ethereum addresses of signers from the signed claim.
+    ///
+    /// Returns an error if any signature is malformed or recovery fails.
+    pub fn recover_signers_of_signed_claim(&self) -> Result<Vec<String>, &'static str> {
         let mut expected = vec![];
-        // Hash the signature
         let serialised_claim = self.claim.serialise();
+        let message_hash = keccak256_eth(&serialised_claim);
 
-        let bm = keccak256_eth(serialised_claim.as_str());
-        let message_hash = bm.to_vec();
+        for complete_signature in &self.signatures {
+            // Signature must be at least 2 characters for the recovery parameter
+            if complete_signature.len() < 2 {
+                return Err("Signature too short");
+            }
 
-        // For each signature in the claim
-        for complete_signature in self.signatures {
-            let rec_param = complete_signature
-                .get((complete_signature.len() as usize - 2)..(complete_signature.len() as usize))
-                .unwrap();
-            let mut mut_sig_str = complete_signature.clone();
-            mut_sig_str.pop();
-            mut_sig_str.pop();
+            // Extract recovery parameter (last byte as hex = last 2 chars)
+            let rec_param = &complete_signature[complete_signature.len() - 2..];
+            let sig_hex = &complete_signature[..complete_signature.len() - 2];
 
-            let rec_dec = hex::decode(rec_param).unwrap();
-            let rec_norm = rec_dec.first().unwrap() - 27;
-            let r_s = hex::decode(mut_sig_str).unwrap();
+            let rec_dec = hex::decode(rec_param).map_err(|_| "Invalid recovery parameter hex")?;
+            let rec_byte = *rec_dec.first().ok_or("Empty recovery parameter")?;
 
-            let id = match rec_norm {
-                0 => RecoveryId::new(false, false),
-                1 => RecoveryId::new(true, false),
-                2_u8..=u8::MAX => todo!(),
+            // Ethereum signatures use 27/28 (legacy) or 0/1 (modern)
+            // Normalize to 0-3 range for ECDSA recovery
+            let rec_norm = if rec_byte >= 27 {
+                rec_byte - 27
+            } else {
+                rec_byte
             };
 
-            let signature = Signature::from_bytes(r_s.as_slice().into()).unwrap();
+            // Recovery ID: bit 0 = y_is_odd, bit 1 = x_is_reduced
+            // Valid values are 0-3; values >= 4 would be invalid but RecoveryId::new handles this
+            if rec_norm > 3 {
+                return Err("Invalid recovery ID");
+            }
+            let id = RecoveryId::new(rec_norm & 1 != 0, rec_norm & 2 != 0);
 
-            // Recover the public key
-            let verkey = VerifyingKey::recover_from_prehash(&message_hash, &signature, id).unwrap();
+            let r_s = hex::decode(sig_hex).map_err(|_| "Invalid signature hex")?;
+            let signature = Signature::from_bytes(r_s.as_slice().into())
+                .map_err(|_| "Invalid signature format")?;
+
+            // Recover the public key from the signature
+            let verkey = VerifyingKey::recover_from_prehash(&message_hash, &signature, id)
+                .map_err(|_| "Failed to recover public key")?;
+
+            // Convert to Ethereum address (last 20 bytes of keccak256 of uncompressed pubkey)
             let key: Vec<u8> = verkey.to_encoded_point(false).as_bytes().into();
             let hash = env::keccak256(&key[1..]);
-
-            let address_bytes = hash.get(12..).unwrap();
+            let address_bytes = &hash[12..];
             let public_key = append_0x(&hex::encode(address_bytes));
             expected.push(public_key);
         }
-        expected
+        Ok(expected)
     }
 }
 

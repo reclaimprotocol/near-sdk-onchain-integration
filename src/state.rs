@@ -8,12 +8,11 @@ pub struct Witness {
 }
 
 impl Witness {
-    pub fn get_addresses(witness: Vec<Witness>) -> Vec<String> {
-        let mut vec_addresses = vec![];
-        for wit in witness {
-            vec_addresses.push(format!("0x{}", wit.address));
-        }
-        vec_addresses
+    pub fn get_addresses(witnesses: &[Witness]) -> Vec<String> {
+        witnesses
+            .iter()
+            .map(|w| format!("0x{}", w.address))
+            .collect()
     }
 }
 
